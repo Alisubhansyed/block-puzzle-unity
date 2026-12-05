@@ -1,0 +1,78 @@
+name: Android build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+    steps:
+      # The Unity Android image is large; make room on the runner.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+
+      - uses: actions/checkout@v4
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: Library-Android-
+
+      - name: Build APK
+        uses: game-ci/unity-builder@v6
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 6000.0.86f1
+          targetPlatform: Android
+          buildMethod: BuildScript.BuildAndroid
+          versioning: None
+          androidVersionCode: ${{ github.run_number }}
+
+      - name: Keep APK as a GitHub artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlockPuzzle-${{ github.run_number }}
+          path: build/Android/BlockPuzzle.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Send APK to Slack
+        if: env.SLACK_BOT_TOKEN != '' && env.SLACK_CHANNEL_ID != ''
+        run: |
+          chmod +x ci/slack_upload.sh
+          ci/slack_upload.sh build/Android/BlockPuzzle.apk \
+            ":video_game: Block Puzzle build #${{ github.run_number }} (${GITHUB_SHA::7}) is ready. Install the APK on your Android phone to test."
+
+      - name: Tell Slack the build failed
+        if: failure() && env.SLACK_BOT_TOKEN != '' && env.SLACK_CHANNEL_ID != ''
+        run: |
+          curl -sS -X POST https://slack.com/api/chat.postMessage \
+            -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
+            -H "Content-Type: application/json; charset=utf-8" \
+            --data "$(jq -n --arg ch "$SLACK_CHANNEL_ID" \
+              --arg t ":x: Block Puzzle build #${{ github.run_number }} failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              '{channel: $ch, text: $t}')"
